@@ -91,7 +91,7 @@ jobs:
           stage="verify SHA-256 for the tiny Wan decoder"
           printf '%s  %s\n' 04766eac0221b5390b985ae3fdcca652cbb4b1e8b82b28ea7ff89dfad1b1a93f "$root/models/tae.safetensors" | sha256sum --check
       - name: Generate a short motion clip with the repository's CPU adapter
-        timeout-minutes: 34
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           export WAN_SAMPLE_ROOT="$RUNNER_TEMP/cpu-wan"
@@ -112,9 +112,12 @@ jobs:
             negative_prompt: 'static subject, frozen action, morphing, camera zoom, captions, logo, extra wings',
             aspect_ratio: '16:9',
             steps: 10,
-            guidance_scale: 3,
+            guidance_scale: 1,
             video_length: 17,
           }, path.join(process.env.GITHUB_WORKSPACE, 'cpu-wan-output', 'amazon-wan-motion-sample.webm'), 42);
+          // The CI sample uses a smaller 16:9 latent grid to keep CPU inference bounded.
+          args[args.indexOf('-W') + 1] = '256';
+          args[args.indexOf('-H') + 1] = '144';
           const result = spawnSync(engine, args, { stdio: 'inherit' });
           if (result.error) throw result.error;
           if (result.status !== 0) throw new Error(`Wan engine exited with ${result.status ?? result.signal}`);
@@ -134,14 +137,14 @@ jobs:
           node -e '
             const { streams } = require("./ffprobe.json");
             const frame = streams[0];
-            if (frame?.codec_name !== "h264" || frame.nb_read_frames !== "17" || frame.r_frame_rate !== "16/1") {
+            if (frame?.codec_name !== "h264" || frame.nb_read_frames !== "17" || frame.r_frame_rate !== "16/1" || frame.width !== 256 || frame.height !== 144) {
               throw new Error("Unexpected motion sample format or frame count");
             }
           '
           {
             echo "## Amazon CPU motion sample"
             echo
-            echo "Wan 2.1 1.3B generated 17 frames from text at 16 fps. The decoded MP4 has $unique_frames distinct frames."
+            echo "Wan 2.1 1.3B generated 17 frames from text at 256 × 144 and 16 fps. The decoded MP4 has $unique_frames distinct frames."
             echo
             echo "Download **amazon-wan-motion-sample** from the artifacts below."
           } >> "$GITHUB_STEP_SUMMARY"
@@ -169,6 +172,10 @@ jobs:
       - name: Publish the verified MP4 to the review branch
         run: |
           set -euo pipefail
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "::notice::The branch advanced during rendering. The verified MP4 is available in the run artifact."
+            exit 0
+          fi
           dest=docs/amazon-documentary/cpu-wan-sample
           mkdir -p "$dest"
           cp "$RUNNER_TEMP/cpu-wan-output/amazon-wan-motion-sample.mp4" "$dest/"
