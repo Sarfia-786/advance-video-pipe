@@ -1,0 +1,115 @@
+name: CPU Wan motion sample
+
+on:
+  push:
+    branches: [cpu-wan-sdcpp]
+    paths:
+      - .github/workflows/cpu-wan-motion-sample.yml
+      - electron/lib/sdCppVideo.js
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install media and runtime dependencies
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl ffmpeg git libgomp1 libstdc++6 nodejs unzip
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install verified CPU engine and public model weights
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/cpu-wan"
+          mkdir -p "$root/engine" "$root/models" "$root/output"
+          download() {
+            curl -fLsS --retry 3 --retry-delay 2 --connect-timeout 20 -o "$2.part" "$1"
+            mv "$2.part" "$2"
+          }
+          verified_weight() {
+            local url="$1" output="$2" sha
+            sha=$(curl -fsSI --retry 3 "$url" |
+              awk 'tolower($1)=="x-linked-etag:" {gsub(/[^0-9a-f]/,"",$2); print $2; exit}')
+            [[ "$sha" =~ ^[a-f0-9]{64}$ ]] || { echo "Missing model digest for $url" >&2; return 1; }
+            download "$url" "$output"
+            printf '%s  %s\n' "$sha" "$output" | sha256sum --check
+          }
+          release=https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1158-b3319c0
+          archive=sd-master-b3319c0-bin-Linux-Ubuntu-26.04-x86_64.zip
+          download "$release/$archive" "$root/$archive"
+          printf '%s  %s\n' bc1c7a8929de9afd98b87655db44b1f40c1719af8322c4f7c1a85169669d1da7 "$root/$archive" | sha256sum --check
+          unzip -q "$root/$archive" -d "$root/engine"
+          "$root/engine/sd-cli" --version
+          verified_weight https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors "$root/models/wan.safetensors"
+          verified_weight https://huggingface.co/city96/umt5-xxl-encoder-gguf/resolve/main/umt5-xxl-encoder-Q4_K_M.gguf "$root/models/umt5.gguf"
+          download https://raw.githubusercontent.com/madebyollin/taehv/9055eee0391548d1787938d040a161cbe396bf98/safetensors/taew2_1.safetensors "$root/models/tae.safetensors"
+          printf '%s  %s\n' 04766eac0221b5390b985ae3fdcca652cbb4b1e8b82b28ea7ff89dfad1b1a93f "$root/models/tae.safetensors" | sha256sum --check
+      - name: Generate a short motion clip with the repository's CPU adapter
+        timeout-minutes: 34
+        run: |
+          set -euo pipefail
+          export WAN_SAMPLE_ROOT="$RUNNER_TEMP/cpu-wan"
+          export OPEN_GENERATIVE_AI_SD_WAN_MODEL="$WAN_SAMPLE_ROOT/models/wan.safetensors"
+          export OPEN_GENERATIVE_AI_SD_WAN_T5XXL="$WAN_SAMPLE_ROOT/models/umt5.gguf"
+          export OPEN_GENERATIVE_AI_SD_WAN_TAE="$WAN_SAMPLE_ROOT/models/tae.safetensors"
+          node <<'NODE'
+          const { spawnSync } = require('node:child_process');
+          const path = require('node:path');
+          const { buildWanVideoArgs, getWanVideoConfig } = require('./electron/lib/sdCppVideo');
+          const root = process.env.WAN_SAMPLE_ROOT;
+          const engine = path.join(root, 'engine', 'sd-cli');
+          const config = getWanVideoConfig(engine);
+          if (!config.ready) throw new Error(config.unavailableReason);
+          const { args } = buildWanVideoArgs(config, {
+            prompt: 'Wildlife documentary close-up of a scarlet macaw flying left to right over the Amazon River. The scarlet macaw beats its feathered wings naturally and advances relative to the misty rainforest. Fixed camera, realistic anatomy, natural light at sunrise, seamless continuous motion.',
+            negative_prompt: 'static subject, frozen action, morphing, camera zoom, captions, logo, extra wings',
+            aspect_ratio: '16:9',
+            steps: 10,
+            guidance_scale: 3,
+            video_length: 17,
+          }, path.join(root, 'output', 'amazon-wan-motion-sample.webm'), 42);
+          const result = spawnSync(engine, args, { stdio: 'inherit' });
+          if (result.error) throw result.error;
+          if (result.status !== 0) throw new Error(`Wan engine exited with ${result.status ?? result.signal}`);
+          NODE
+      - name: Verify motion and encode the downloadable MP4
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cpu-wan/output"
+          ffmpeg -v error -xerror -i amazon-wan-motion-sample.webm -an \
+            -c:v libx264 -crf 19 -pix_fmt yuv420p -movflags +faststart amazon-wan-motion-sample.mp4
+          ffprobe -v error -count_frames -show_streams -show_format -of json amazon-wan-motion-sample.mp4 > ffprobe.json
+          ffmpeg -v error -xerror -i amazon-wan-motion-sample.mp4 -map 0:v:0 -f framemd5 frames.md5
+          unique_frames=$(awk '!/^#/ {print $NF}' frames.md5 | sort -u | wc -l)
+          test "$unique_frames" -ge 10
+          node -e '
+            const { streams } = require("./ffprobe.json");
+            const frame = streams[0];
+            if (frame?.codec_name !== "h264" || frame.nb_read_frames !== "17" || frame.r_frame_rate !== "16/1") {
+              throw new Error("Unexpected motion sample format or frame count");
+            }
+          '
+          {
+            echo "## Amazon CPU motion sample"
+            echo
+            echo "Wan 2.1 1.3B generated 17 frames from text at 16 fps. The decoded MP4 has $unique_frames distinct frames."
+            echo
+            echo "Download **amazon-wan-motion-sample** from the artifacts below."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amazon-wan-motion-sample
+          path: ${{ runner.temp }}/cpu-wan/output/
+          if-no-files-found: error
+          retention-days: 30
