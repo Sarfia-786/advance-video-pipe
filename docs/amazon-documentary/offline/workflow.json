@@ -1,0 +1,38 @@
+{
+  "schema": "amazon-editorial-review-workflow/v1",
+  "title": "AMAZON — The Living Heart of Earth",
+  "repo_baseline": "7bd85563f696376a7e9c9006c7ec7f302d2ad7cd",
+  "native_vibe_workflow_import": false,
+  "timeline": {
+    "duration_seconds": 600,
+    "chapters": 10,
+    "shots": 90,
+    "frames_per_second": 30,
+    "width": 1920,
+    "height": 1080
+  },
+  "sources": {
+    "archive": "../downloads/amazon-documentary-extras.zip",
+    "editorial": "generated_assets/editorial_source.txt",
+    "visual_plates": "generated_assets/*-contact-sheet.png",
+    "voice_model": "Kokoro 82M int8 v1.0 am_onyx speaker 17 through sherpa-onnx",
+    "music": "FluidSynth with TimGM6mb",
+    "environmental_audio": "Procedural synthesis"
+  },
+  "caption_api": {
+    "method": "POST",
+    "path": "/api/platform/v1/captions/srt",
+    "content_type": "application/json",
+    "input": "generated_assets/documentary-cues.json"
+  },
+  "stages": [
+    {"mode": "pilot", "command": "bash offline/reproduce.sh pilot WORK_DIRECTORY", "output": "amazon_documentary_preview.mp4"},
+    {"mode": "animatic", "command": "bash offline/reproduce.sh animatic WORK_DIRECTORY", "output": "amazon_documentary_animatic.mp4"},
+    {"mode": "verify", "command": "bash offline/reproduce.sh verify WORK_DIRECTORY", "output": "ffprobe_report.json"}
+  ],
+  "production_video": {
+    "status": "blocked",
+    "native_moving_footage_clips": 0,
+    "paid_provider_jobs": 0
+  }
+}
