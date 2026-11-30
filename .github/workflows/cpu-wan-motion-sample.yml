@@ -58,30 +58,36 @@ jobs:
             local repo="$1" output="$2" revision file sha
             shift 2
             stage="read metadata for $repo"
-            curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20               "https://huggingface.co/api/models/$repo/revision/main?blobs=true" -o "$root/model-metadata.json"
+            curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 \
+              "https://huggingface.co/api/models/$repo/revision/main?blobs=true" -o "$root/model-metadata.json"
             stage="find a supported checkpoint and digest in $repo"
-            node - "$root/model-metadata.json" "$@" > "$root/model-source.tsv" <<'NODE'
-            const fs = require('node:fs');
-            const [metadata, ...filenames] = process.argv.slice(2);
-            const model = JSON.parse(fs.readFileSync(metadata, 'utf8'));
-            const file = filenames.map(name => model.siblings?.find(entry => entry.rfilename === name))
-              .find(entry => /^[a-f0-9]{64}$/.test(entry?.lfs?.sha256 || ''));
-            if (!file || !/^[a-f0-9]{40}$/.test(model.sha || '')) {
-              throw new Error(`Missing published revision or SHA-256 for ${filenames.join(', ')}`);
-            }
-            console.log([model.sha, file.rfilename, file.lfs.sha256].join('\t'));
-            NODE
+            node -e '
+              const fs = require("node:fs");
+              const [metadata, ...filenames] = process.argv.slice(1);
+              const model = JSON.parse(fs.readFileSync(metadata, "utf8"));
+              const file = filenames.map(name => model.siblings?.find(entry => entry.rfilename === name))
+                .find(entry => /^[a-f0-9]{64}$/.test(entry?.lfs?.sha256 || ""));
+              if (!file || !/^[a-f0-9]{40}$/.test(model.sha || "")) {
+                throw new Error(`Missing published revision or SHA-256 for ${filenames.join(", ")}`);
+              }
+              console.log([model.sha, file.rfilename, file.lfs.sha256].join("\t"));
+            ' "$root/model-metadata.json" "$@" > "$root/model-source.tsv"
             IFS=$'\t' read -r revision file sha < "$root/model-source.tsv"
             stage="download $repo/$file"
-            curl -fLsS --retry 3 --retry-delay 2 --connect-timeout 20               "https://huggingface.co/$repo/resolve/$revision/$file" -o "$output.part"
+            curl -fLsS --retry 3 --retry-delay 2 --connect-timeout 20 \
+              "https://huggingface.co/$repo/resolve/$revision/$file" -o "$output.part"
             stage="verify SHA-256 for $file"
             printf '%s  %s\n' "$sha" "$output.part" | sha256sum --check
             mv "$output.part" "$output"
           }
-          verified_weight Comfy-Org/Wan_2.1_ComfyUI_repackaged "$root/models/wan.safetensors"             split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors
-          verified_weight city96/umt5-xxl-encoder-gguf "$root/models/umt5.gguf"             umt5-xxl-encoder-Q4_K_M.gguf umt5-xxl-encoder-Q8_0.gguf
+          verified_weight Comfy-Org/Wan_2.1_ComfyUI_repackaged "$root/models/wan.safetensors" \
+            split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors
+          verified_weight city96/umt5-xxl-encoder-gguf "$root/models/umt5.gguf" \
+            umt5-xxl-encoder-Q4_K_M.gguf umt5-xxl-encoder-Q8_0.gguf
           stage="download the tiny Wan decoder"
-          curl -fLsS --retry 3 --retry-delay 2 --connect-timeout 20             https://raw.githubusercontent.com/madebyollin/taehv/9055eee0391548d1787938d040a161cbe396bf98/safetensors/taew2_1.safetensors             -o "$root/models/tae.safetensors"
+          curl -fLsS --retry 3 --retry-delay 2 --connect-timeout 20 \
+            https://raw.githubusercontent.com/madebyollin/taehv/9055eee0391548d1787938d040a161cbe396bf98/safetensors/taew2_1.safetensors \
+            -o "$root/models/tae.safetensors"
           stage="verify SHA-256 for the tiny Wan decoder"
           printf '%s  %s\n' 04766eac0221b5390b985ae3fdcca652cbb4b1e8b82b28ea7ff89dfad1b1a93f "$root/models/tae.safetensors" | sha256sum --check
       - name: Generate a short motion clip with the repository's CPU adapter
