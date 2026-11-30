@@ -22,7 +22,7 @@ Open a file in GitHub and choose **Download raw file**. If you use a local clone
 
 ## Re-export captions and run app QA
 
-Start the app from the repository root and set `WORK_DIR` to the directory where you extracted the extras archive.
+Use Node.js 22, as in CI, or Node.js 24, as in the review run. Start the app from the repository root and set `WORK_DIR` to the directory where you extracted the extras archive.
 
 ```bash
 ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund
@@ -42,7 +42,7 @@ node --test tests/captionsSrt.test.mjs tests/captionWords.test.mjs \
   tests/platformEntitlements.test.mjs tests/platformCredits.test.mjs
 ```
 
-For the caption browser suite, use the production build and the stock Playwright config.
+Stop the development server before building. The caption browser suite uses the production build and the stock Playwright config.
 
 ```bash
 npm run build
@@ -54,9 +54,11 @@ The account and credit integration checks also need disposable PostgreSQL and Ma
 
 ## Rebuild the review cuts
 
+The portable runner regenerated the 30-second pilot and exported its subtitles through the repository caption handler.
+
 The [offline workflow](offline/workflow.json) reuses the preserved image plates and regenerates the audio locally. Keep an editable working directory outside the checkout. Versions of the encoder, fonts, and model libraries can change output hashes.
 
-Use Python 3.12 on a Linux host with FFmpeg and FFprobe, including the `libx264`, ASS subtitle, and `loudnorm` filters. Install the FluidSynth shared library, the TimGM6mb soundfont, Open Sans, and Liberation Serif. On Debian or Ubuntu the corresponding packages include `ffmpeg`, `libfluidsynth3`, `timgm6mb-soundfont`, `fonts-open-sans`, and `fonts-liberation`.
+Use Python 3.12 on a Linux host with FFmpeg and FFprobe, with the `libx264` encoder and ASS subtitle and `loudnorm` filters. Install the FluidSynth shared library, the TimGM6mb soundfont, Open Sans, and Liberation Serif. On Debian or Ubuntu the corresponding packages include `ffmpeg`, `libfluidsynth3`, `timgm6mb-soundfont`, `fonts-open-sans`, and `fonts-liberation`.
 
 From the repository root, set `WORK_DIR` to the extracted extras directory and keep the local app running. Install the pinned CPU narration dependencies and download the Kokoro model.
 
