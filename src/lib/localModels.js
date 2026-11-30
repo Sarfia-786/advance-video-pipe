@@ -2,7 +2,7 @@
 // Two providers:
 //   - sdcpp: bundled engine, weights live on disk
 //   - wan2gp: user-installed Wan2GP (local folder or remote MCP server)
-// Mirrors electron/lib/modelCatalog.js (sd.cpp) and electron/lib/wan2gpCatalog.js (wan2gp).
+// Mirrors the Electron catalogs in electron/lib/modelCatalog.js, sdCppVideo.js and wan2gpCatalog.js.
 export const LOCAL_MODEL_CATALOG = [
     // ── sd.cpp: Z-Image (Tongyi-MAI) ────────────────────────────────────────
     {
@@ -169,6 +169,16 @@ export const LOCAL_MODEL_CATALOG = [
         aspectRatios: ['16:9', '9:16', '1:1'],
         tags: ['video', 'ltx', 'fast'],
     },
+
+    // ── sd.cpp: video ─────────────────────────────────────────────────────
+    {
+        id: 'sdcpp:wan21-t2v-1.3b',
+        name: 'Wan 2.1 1.3B (sd.cpp CPU)',
+        type: 'video',
+        family: 'wan',
+        provider: 'sdcpp',
+        aspectRatios: ['16:9', '9:16', '1:1'],
+    },
 ];
 
 export function getLocalModelById(id) {
@@ -178,5 +188,5 @@ export function getLocalModelById(id) {
 export const isWan2gpModelId = (id) => getLocalModelById(id)?.provider === 'wan2gp';
 export const isLocalModelId  = (id) => !!getLocalModelById(id);
 
-export const localT2VModels = LOCAL_MODEL_CATALOG.filter(m => m.provider === 'wan2gp' && m.type === 'video' && !m.needsImage);
-export const localI2VModels = LOCAL_MODEL_CATALOG.filter(m => m.provider === 'wan2gp' && m.type === 'video' &&  m.needsImage);
+export const localT2VModels = LOCAL_MODEL_CATALOG.filter(m => m.type === 'video' && !m.needsImage);
+export const localI2VModels = LOCAL_MODEL_CATALOG.filter(m => m.type === 'video' && m.needsImage);

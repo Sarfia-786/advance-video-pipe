@@ -5,17 +5,17 @@ import { t, tf } from '../lib/i18n.js';
 import { createUploadPicker } from './UploadPicker.js';
 import { savePendingJob, removePendingJob, getPendingJobs } from '../lib/pendingJobs.js';
 import { localAI, isLocalAIAvailable } from '../lib/localInferenceClient.js';
-import { isWan2gpModelId, getLocalModelById, localT2VModels, localI2VModels } from '../lib/localModels.js';
+import { getLocalModelById, localT2VModels, localI2VModels } from '../lib/localModels.js';
 import { createHistoryMediaWithDownload } from '../lib/historyDom.mjs';
 import { createProviderFallbackTile, getProviderLogo, getProviderLogoAlt, getProviderFallbackText, handleProviderLogoError, shouldInvertProviderLogo } from '../lib/providerLogos.js';
 
-// Promotes a wan2gp catalog entry (lib/localModels.js shape) into the
+// Promotes a local catalog entry (lib/localModels.js shape) into the
 // `inputs`-shaped descriptor the Video Studio dropdowns/controls expect.
 const adaptLocalToVideoEntry = (m) => ({
     id: m.id,
     name: m.name,
     family: m.family,
-    provider: 'wan2gp',
+    provider: m.provider,
     inputs: {
         prompt: { type: 'string', name: 'prompt', title: 'Prompt' },
         aspect_ratio: { type: 'string', name: 'aspect_ratio', enum: m.aspectRatios || ['16:9', '1:1', '9:16'], default: (m.aspectRatios || ['16:9'])[0] },
@@ -26,7 +26,7 @@ const escapeHtml = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<
 
 const formatBytes = (bytes) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`;
 
-// Progress label for a Wan2GP event ({ status, step, totalSteps, downloadedBytes, message }).
+// Progress label for a local generation event ({ status, step, totalSteps, downloadedBytes, message }).
 const localProgressLabel = ({ status, step, totalSteps, downloadedBytes, message }) => {
     if (status === 'downloading') return tf('video.localDownloading', formatBytes(downloadedBytes || 0));
     if (status === 'loading') return t('video.localLoading');
@@ -41,7 +41,7 @@ export function VideoStudio() {
     const container = document.createElement('div');
     container.className = 'w-full h-full flex flex-col items-center justify-center bg-app-bg relative p-4 md:p-6 overflow-y-auto custom-scrollbar overflow-x-hidden';
 
-    // Cloud (Muapi) and local (Wan2GP) models live in separate lists; the
+    // Cloud and local models live in separate lists; the
     // "⚡ Local" toggle — shown only in the desktop app — picks which one the
     // model dropdown and generation use.
     const localT2V = isLocalAIAvailable() ? localT2VModels.map(adaptLocalToVideoEntry) : [];
@@ -49,10 +49,11 @@ export function VideoStudio() {
     const allT2V = t2vModels;
     const allI2V = i2vModels;
     let useLocalModel = false;
-    // id → { ready, unavailableReason, availabilityNote } from the Wan2GP engine
+    // id → { ready, unavailableReason, availabilityNote } from the local engines
     let localAvailability = new Map();
     const t2vList = () => useLocalModel ? localT2V : allT2V;
     const i2vList = () => useLocalModel ? localI2V : allI2V;
+    const preferredModel = (list) => (useLocalModel && list.find(m => localAvailability.get(m.id)?.ready)) || list[0];
 
     // --- State ---
     const defaultModel = allT2V[0];
@@ -74,7 +75,7 @@ export function VideoStudio() {
     let uploadedVideoUrl = null;
 
     const getCurrentModels = () => v2vMode ? v2vModels : (imageMode ? i2vList() : t2vList());
-    // Local Wan2GP entries don't live in the Muapi-derived helpers, so we
+    // Local entries don't live in the Muapi-derived helpers, so we
     // resolve aspect ratios off the catalog when the selected id is local.
     const getCurrentAspectRatios = (id) => {
         const local = getLocalModelById(id);
@@ -166,7 +167,7 @@ export function VideoStudio() {
                 const sibling = currentT2V?.family
                     ? i2vList().find(m => m.family === currentT2V.family)
                     : null;
-                const target = sibling || i2vList()[0];
+                const target = sibling || preferredModel(i2vList());
                 selectedModel = target.id;
                 selectedModelName = target.name;
                 document.getElementById('v-model-btn-label').textContent = selectedModelName;
@@ -183,8 +184,9 @@ export function VideoStudio() {
             // Clearing the start frame invalidates any selected end frame.
             uploadedEndImageUrl = null;
             endPicker?.reset();
-            selectedModel = t2vList()[0].id;
-            selectedModelName = t2vList()[0].name;
+            const target = preferredModel(t2vList());
+            selectedModel = target.id;
+            selectedModelName = target.name;
             document.getElementById('v-model-btn-label').textContent = selectedModelName;
             updateControlsForModel(selectedModel);
             textarea.placeholder = t('video.placeholder');
@@ -299,8 +301,9 @@ export function VideoStudio() {
             return;
         }
         v2vMode = false;
-        selectedModel = t2vList()[0].id;
-        selectedModelName = t2vList()[0].name;
+        const target = preferredModel(t2vList());
+        selectedModel = target.id;
+        selectedModelName = target.name;
         document.getElementById('v-model-btn-label').textContent = selectedModelName;
         updateControlsForModel(selectedModel);
         textarea.placeholder = 'Describe the video you want to create';
@@ -439,9 +442,9 @@ export function VideoStudio() {
     const refreshLocalAvailability = async () => {
         try {
             const models = await localAI.listModels();
-            localAvailability = new Map(models.filter(m => m.provider === 'wan2gp').map(m => [m.id, m]));
+            localAvailability = new Map(models.filter(m => m.type === 'video').map(m => [m.id, m]));
         } catch (err) {
-            console.warn('[VideoStudio] Could not read Wan2GP status:', err);
+            console.warn('[VideoStudio] Could not read local model status:', err);
         }
     };
     if (isLocalAIAvailable()) {
@@ -472,8 +475,7 @@ export function VideoStudio() {
             }
             videoPickerBtn.classList.toggle('hidden', useLocalModel);
             if (useLocalModel) await refreshLocalAvailability();
-            const list = getCurrentModels();
-            const target = (useLocalModel && list.find(m => localAvailability.get(m.id)?.ready)) || list[0];
+            const target = preferredModel(getCurrentModels());
             selectedModel = target.id;
             selectedModelName = target.name;
             document.getElementById('v-model-btn-label').textContent = selectedModelName;
@@ -693,8 +695,8 @@ export function VideoStudio() {
 
             const makeModelItem = (m, isV2V = false) => {
                 const item = document.createElement('div');
-                // Local Wan2GP models carry the engine's verdict; unavailable ones stay visible with the reason.
-                const local = m.provider === 'wan2gp' ? localAvailability.get(m.id) : null;
+                // Keep unavailable local models visible with their setup instructions.
+                const local = getLocalModelById(m.id) ? localAvailability.get(m.id) : null;
                 const unavailable = local && !local.ready;
                 item.className = `flex items-center justify-between p-3.5 rounded-2xl transition-all border border-transparent ${unavailable ? 'opacity-50 cursor-not-allowed' : 'hover:bg-white/5 cursor-pointer hover:border-white/5'} ${selectedModel === m.id ? 'bg-white/5 border-white/5' : ''}`;
                 const iconColor = isV2V ? 'bg-orange-500/10 text-orange-400' : m.id.includes('kling') ? 'bg-blue-500/10 text-blue-400' : m.id.includes('veo') ? 'bg-purple-500/10 text-purple-400' : m.id.includes('sora') ? 'bg-rose-500/10 text-rose-400' : 'bg-primary/10 text-primary';
@@ -713,7 +715,7 @@ export function VideoStudio() {
                     : fallbackMarkup;
                 item.innerHTML = `
                     <div class="flex items-center gap-3.5 min-w-0">
-                         ${m.provider === 'wan2gp' ? `<div class="w-10 h-10 shrink-0 ${iconColor} border border-white/5 rounded-xl flex items-center justify-center font-black text-sm shadow-inner uppercase">⚡</div>` : logoMarkup}
+                         ${getLocalModelById(m.id) ? `<div class="w-10 h-10 shrink-0 ${iconColor} border border-white/5 rounded-xl flex items-center justify-center font-black text-sm shadow-inner uppercase">⚡</div>` : logoMarkup}
                          <div class="flex flex-col gap-0.5 min-w-0">
                             <span class="text-xs font-bold text-white tracking-tight">${m.name}</span>
                             ${isV2V ? `<span class="text-[9px] text-orange-400/70">${m.imageField ? 'Upload a video and image' : 'Upload a video to use'}</span>` : ''}
@@ -1103,7 +1105,7 @@ export function VideoStudio() {
                     return;
                 }
                 if (e.target.closest('.hist-download')) {
-                    downloadFile(entry.url, `video-${entry.id || idx}.mp4`);
+                    downloadFile(entry.url, entry.id || idx);
                     return;
                 }
                 // Restore extend context when viewing a seedance-v2.0 generation
@@ -1128,18 +1130,24 @@ export function VideoStudio() {
     };
 
     // --- Helper: Download file ---
-    const downloadFile = async (url, filename) => {
+    const downloadFile = async (url, id) => {
+        const extension = /\.webm(?:[?#]|$)/i.test(url) ? 'webm' : 'mp4';
         try {
-            const response = await fetch(url);
-            const blob = await response.blob();
-            const blobUrl = URL.createObjectURL(blob);
+            // Chromium can download file URLs directly in the desktop app.
+            // Avoid copying sd.cpp videos into the renderer as blobs.
+            let blobUrl;
+            if (!(url.startsWith('file:') && extension === 'webm')) {
+                const response = await fetch(url);
+                const blob = await response.blob();
+                blobUrl = URL.createObjectURL(blob);
+            }
             const a = document.createElement('a');
-            a.href = blobUrl;
-            a.download = filename;
+            a.href = blobUrl || url;
+            a.download = `video-${id}.${extension}`;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
-            URL.revokeObjectURL(blobUrl);
+            if (blobUrl) URL.revokeObjectURL(blobUrl);
         } catch (err) {
             window.open(url, '_blank');
         }
@@ -1195,7 +1203,7 @@ export function VideoStudio() {
         const current = resultVideo.src;
         if (current) {
             const entry = generationHistory.find(e => e.url === current);
-            downloadFile(current, `video-${entry?.id || 'clip'}.mp4`);
+            downloadFile(current, entry?.id || 'clip');
         }
     };
 
@@ -1220,8 +1228,9 @@ export function VideoStudio() {
         v2vMode = false;
         showVideoIcon();
         hideLocalPanel();
-        selectedModel = t2vList()[0].id;
-        selectedModelName = t2vList()[0].name;
+        const target = preferredModel(t2vList());
+        selectedModel = target.id;
+        selectedModelName = target.name;
         document.getElementById('v-model-btn-label').textContent = selectedModelName;
         updateControlsForModel(selectedModel);
         textarea.placeholder = 'Describe the video you want to create';
@@ -1282,10 +1291,9 @@ export function VideoStudio() {
             }
         }
 
-        const isLocal = useLocalModel && isWan2gpModelId(selectedModel);
+        const isLocal = useLocalModel && getLocalModelById(selectedModel)?.type === 'video';
 
-        // Local Wan2GP generations don't go through Muapi — skip the auth gate,
-        // but refuse models the engine reported as unavailable.
+        // Report missing local model files before sending the generation request.
         if (isLocal) {
             if (!localAvailability.size) await refreshLocalAvailability();
             const status = localAvailability.get(selectedModel);
@@ -1326,9 +1334,7 @@ export function VideoStudio() {
         };
 
         try {
-            // ─── Local Wan2GP path ───────────────────────────────────────────
-            // Start frames were saved on disk by uploadFileToWan2gp(); the
-            // provider passes that path to Wan2GP (or uploads it to a remote one).
+            // The local client dispatches by provider. Wan2GP handles local start frames.
             if (isLocal) {
                 const localParams = {
                     model: selectedModel,
@@ -1346,7 +1352,7 @@ export function VideoStudio() {
                     addToHistory({ id: genId, url: res.url, prompt, model: selectedModel, aspect_ratio: selectedAr, seed: res.seed, timestamp: new Date().toISOString() });
                     showVideoInCanvas(res.url, selectedModel);
                 } else {
-                    throw new Error('No video URL returned by Wan2GP');
+                    throw new Error('No video URL returned by the local model');
                 }
                 generateBtn.disabled = false;
                 generateBtn.innerHTML = t('common.generate');
@@ -1474,7 +1480,7 @@ export function VideoStudio() {
             hero.classList.remove('opacity-0', 'scale-95', '-translate-y-10', 'pointer-events-none');
             const cancelled = isLocal && /Generation cancelled/.test(e.message);
             if (isLocal) {
-                // Local errors carry the Wan2GP log tail — show all of it, not a 60-char button label.
+                // Local errors can carry a process log tail — show all of it, not a 60-char button label.
                 if (cancelled) hideLocalPanel();
                 else showLocalError(e.message);
             }

@@ -254,7 +254,7 @@ function Wan2gpConfigBar(onChange) {
 }
 
 // ─── Model Card ───────────────────────────────────────────────────────────────
-function Wan2gpModelCard(model) {
+function ConfiguredModelCard(model) {
     const card = document.createElement('div');
     card.className = 'flex items-start justify-between gap-3 p-4 rounded-xl border border-white/5 bg-white/3';
     const ready = !!model.ready;
@@ -269,7 +269,7 @@ function Wan2gpModelCard(model) {
             ${ready && model.availabilityNote ? `<p class="text-[10px] text-muted leading-relaxed">${escapeHtml(model.availabilityNote)}</p>` : ''}
             <div class="flex items-center gap-1.5 flex-wrap mt-1">
                 <span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold ${model.type === 'video' ? 'bg-purple-500/15 text-purple-300' : 'bg-primary/10 text-primary'}">${model.type.toUpperCase()}</span>
-                <span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-white/5 text-muted">${model.modelType}</span>
+                ${model.modelType ? `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-white/5 text-muted">${model.modelType}</span>` : ''}
                 ${(model.tags || []).filter(t => !['featured', 'remote'].includes(t)).map(t => `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-white/5 text-muted">${t}</span>`).join('')}
             </div>
         </div>
@@ -281,7 +281,7 @@ function Wan2gpModelCard(model) {
 }
 
 function ModelCard(model, onStateChange) {
-    if (model.provider === 'wan2gp') return Wan2gpModelCard(model);
+    if (model.provider === 'wan2gp' || model.type === 'video') return ConfiguredModelCard(model);
     const card = document.createElement('div');
     card.className = 'flex flex-col gap-3 p-4 rounded-xl border border-white/5 bg-white/3 hover:border-white/10 transition-all';
 

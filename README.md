@@ -187,7 +187,7 @@ The desktop app supports **two independent local engines**. Pick whichever fits 
 
 | Engine | What it is | Best for |
 |---|---|---|
-| **sd.cpp** (bundled) | C++ engine from [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), runs on the same machine as the app. Metal GPU on Apple Silicon, CUDA/Vulkan/ROCm on Linux/Windows. | Image-only models. Works on Mac M-series. |
+| **sd.cpp** (bundled) | C++ engine from [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), runs on the same machine as the app. Metal GPU on Apple Silicon, CUDA/Vulkan/ROCm on Linux/Windows. | Image models and an optional CPU Wan 2.1 text-to-video setup. |
 | **Wan2GP** (BYO install) | A user-installed [Wan2GP](https://github.com/deepbeepmeep/Wan2GP): either its folder on this machine (the app runs `wgp.py` itself) or its MCP server on another machine. Python + PyTorch on a CUDA/ROCm GPU. | Video models (Wan 2.1/2.2, Hunyuan, LTX-2) in **Video Studio** and large image models (Flux, Qwen-Image). NVIDIA/AMD GPU required on the Wan2GP machine; the desktop app itself can run on a Mac. |
 
 Both engines share the same UI: open **Settings → Local Models** to configure each.
@@ -227,6 +227,34 @@ before launching the desktop app. The app will create `bin/`, `models/`, and `tm
 inside that directory, and **Settings -> Local Models** shows the resolved model folder.
 Local engine output and download errors are written to the app process console, so launch
 from Terminal or PowerShell when you need troubleshooting logs.
+
+#### CPU text-to-video with Wan 2.1
+
+In the desktop app, **Video Studio → Local → Wan 2.1 1.3B (sd.cpp CPU)** uses stable-diffusion.cpp with your own checkpoints. This model generates silent WebM clips. The default is 33 frames at 16 fps and 512 × 288 in landscape. Generation on CPU can take considerably longer than generation on a GPU.
+
+Use an [sd-cli build from b3319c0](https://github.com/leejet/stable-diffusion.cpp/releases/tag/master-1158-b3319c0) with CPU and WebM support. On an older Linux distribution, build it locally to match the system C library. CMake and a C/C++ toolchain are required.
+
+```bash
+git clone https://github.com/leejet/stable-diffusion.cpp.git
+git -C stable-diffusion.cpp checkout b3319c0
+git -C stable-diffusion.cpp submodule update --init --recursive
+cmake -S stable-diffusion.cpp -B stable-diffusion.cpp/build -DSD_WEBM=ON -DSD_WEBP=ON
+cmake --build stable-diffusion.cpp/build --parallel 4
+```
+
+Set the paths before launching Electron. Provide the Wan 2.1 T2V 1.3B checkpoint, the UMT5-XXL encoder, and one compatible decoder. [Wan checkpoint](https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/blob/main/split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors) · [UMT5-XXL GGUF](https://huggingface.co/city96/umt5-xxl-encoder-gguf/blob/main/umt5-xxl-encoder-Q8_0.gguf) · [Wan 2.1 VAE](https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/blob/main/split_files/vae/wan_2.1_vae.safetensors)
+
+```bash
+export OPEN_GENERATIVE_AI_SD_CLI=/absolute/path/to/sd-cli
+export OPEN_GENERATIVE_AI_SD_WAN_MODEL=/absolute/path/to/wan2.1_t2v_1.3B_fp16.safetensors
+export OPEN_GENERATIVE_AI_SD_WAN_T5XXL=/absolute/path/to/umt5-xxl-encoder-Q8_0.gguf
+export OPEN_GENERATIVE_AI_SD_WAN_VAE=/absolute/path/to/wan_2.1_vae.safetensors
+npm run electron:dev
+```
+
+For lower decoder memory usage, set `OPEN_GENERATIVE_AI_SD_WAN_TAE` to the path of `taew2_1.safetensors`. It takes precedence over the full VAE variable. Check the model's status in **Settings → Local Models**. Generated clips are saved under `local-ai/videos` in the Electron app data directory. [Wan 2.1 tiny decoder](https://github.com/madebyollin/taehv/blob/main/safetensors/taew2_1.safetensors) · [Upstream CPU backend guide](https://github.com/leejet/stable-diffusion.cpp/blob/b3319c0/docs/guides/backend.md)
+
+The cloud validation worker was limited to four CPU cores and had no GPU. The app uses the available CPU thread quota for local generation.
 
 ### Engine 2 — Wan2GP (your own install)
 
@@ -301,7 +329,7 @@ A healthy run on Apple Silicon prints `total params memory size = 1969.78MB (VRA
 ## ✨ Features
 
 - **Image Studio** — Generate images from text prompts (50+ text-to-image models) or transform existing images (55+ image-to-image models). Switches model set automatically based on whether a reference image is provided. Quality and resolution controls visible for models that support them.
-- **Local Inference** — Two engines: **sd.cpp** (bundled, runs on Mac/Win/Linux with Metal/CUDA/Vulkan/ROCm) for SD 1.5, SDXL, and Z-Image; and **Wan2GP** (your own install — local folder or remote MCP server) for Flux, Qwen-Image, and video models in Video Studio (Wan 2.1/2.2, Hunyuan, LTX-2). Configure both in Settings → Local Models.
+- **Local Inference** — Two engines: **sd.cpp** for SD 1.5, SDXL, Z-Image, and optional Wan 2.1 CPU text-to-video; and **Wan2GP** (your own install — local folder or remote MCP server) for Flux, Qwen-Image, and video models in Video Studio (Wan 2.1/2.2, Hunyuan, LTX-2). Configure both in Settings → Local Models.
 - **Multi-Image Input** — Upload up to 14 reference images for compatible edit models (Nano Banana 2 Edit, Flux Kontext Dev, GPT-4o Edit, and more). Multi-select picker with order badges, batch upload, and a "Use Selected" confirmation flow.
 - **Video Studio** — Generate videos from text prompts (40+ text-to-video models) or animate a start-frame image (60+ image-to-video models). Same intelligent mode switching as Image Studio.
 - **Audio Studio** — Generate and edit AI audio/music from text prompts.

@@ -1,9 +1,11 @@
 const { ipcMain, app, BrowserWindow } = require('electron');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const fs = require('fs');
 const https = require('https');
 const { spawn, execFile } = require('child_process');
 const { downloadFile } = require('./localInferenceDownload');
+const { WAN_VIDEO_MODEL, getWanVideoConfig, buildWanVideoArgs } = require('./sdCppVideo');
 const {
     getBundledBinaryResourceDir,
     pickBinaryAssetForPlatform,
@@ -51,7 +53,7 @@ const BINARY_NAME = process.platform === 'win32' ? 'sd-cli.exe' : 'sd-cli';
 let BINARY_PATH;
 
 // ─── State ────────────────────────────────────────────────────────────────────
-let activeProcess = null;
+let activeRun = null;
 const activeDownloads = new Map(); // modelId → request object
 
 // ─── GitHub release asset matcher per platform ───────────────────────────────
@@ -388,12 +390,14 @@ async function listModels() {
         llm: getAuxState(ZIMAGE_AUXILIARY.llm),
         vae: getAuxState(ZIMAGE_AUXILIARY.vae),
     };
-    return LOCAL_MODEL_CATALOG.map(m => ({
+    const images = LOCAL_MODEL_CATALOG.map(m => ({
         ...m,
         state: getModelState(m),
         path: path.join(MODELS_DIR, m.filename),
         ...(m.requiresAuxiliary ? { auxiliaryStatus: auxStatus } : {}),
     }));
+    const { ready, unavailableReason } = getWanVideoConfig(BINARY_PATH);
+    return [...images, { ...WAN_VIDEO_MODEL, ready, unavailableReason }];
 }
 
 async function downloadModel(modelId, mainWindow) {
@@ -470,13 +474,8 @@ function arToDimensions(ar, modelType) {
     return map[ar] || [base, base];
 }
 
-async function generate(params, mainWindow) {
+function prepareImageGeneration(params, seed) {
     const { LOCAL_MODEL_CATALOG, ZIMAGE_AUXILIARY } = require('./modelCatalog');
-    const send = (data) => mainWindow?.webContents.send('local-ai:progress', data);
-
-    ensureBundledBinaryInstalled();
-    if (!fs.existsSync(BINARY_PATH)) throw new Error('sd.cpp binary not installed. Download it in Settings > Local Models.');
-
     const model = LOCAL_MODEL_CATALOG.find(m => m.id === params.model);
     if (!model) throw new Error(`Unknown local model: ${params.model}`);
 
@@ -491,7 +490,6 @@ async function generate(params, mainWindow) {
     }
 
     const [width, height] = arToDimensions(params.aspect_ratio || '1:1', model.type);
-    const seed = params.seed && params.seed !== -1 ? params.seed : Math.floor(Math.random() * 2147483647);
     const outPath = path.join(TMP_DIR, `gen-${Date.now()}.png`);
 
     const steps = resolveGenerationSteps(params, model);
@@ -531,7 +529,47 @@ async function generate(params, mainWindow) {
     // sdxl/sd2/flux used to need an explicit architecture flag (--sd-version,
     // --flux). Those flags were removed upstream — sd.cpp now detects the
     // architecture from the checkpoint itself, and passing them aborts with
-    // "unknown argument" before any work starts. Nothing to add here.
+    // "unknown argument" before any work starts.
+    return { args, outPath, steps };
+}
+
+function prepareVideoGeneration(params, seed) {
+    const config = getWanVideoConfig(BINARY_PATH);
+    if (!config.ready) throw new Error(config.unavailableReason);
+    const videosDir = path.join(DATA_DIR, 'videos');
+    fs.mkdirSync(videosDir, { recursive: true });
+    const runDir = fs.mkdtempSync(path.join(TMP_DIR, 'wan-'));
+    const outPath = path.join(runDir, 'video.webm');
+    try {
+        const resultPath = path.join(videosDir, `${path.basename(runDir)}.webm`);
+        return { ...buildWanVideoArgs(config, params, outPath, seed), outPath, runDir, resultPath };
+    } catch (err) {
+        fs.rmSync(runDir, { recursive: true, force: true });
+        throw err;
+    }
+}
+
+async function generate(params, mainWindow) {
+    if (activeRun) throw new Error('An sd.cpp generation is already running.');
+    ensureBundledBinaryInstalled();
+
+    const isVideo = params.model === WAN_VIDEO_MODEL.id;
+    if (!isVideo && !fs.existsSync(BINARY_PATH)) {
+        throw new Error('sd.cpp binary not installed. Download it in Settings > Local Models.');
+    }
+    const seed = params.seed && params.seed !== -1 ? params.seed : Math.floor(Math.random() * 2147483647);
+    const { args, outPath, steps, runDir, resultPath } = isVideo
+        ? prepareVideoGeneration(params, seed)
+        : prepareImageGeneration(params, seed);
+    const send = (data) => mainWindow?.webContents.send('local-ai:progress', data);
+    const cleanup = () => {
+        if (!runDir) return;
+        try {
+            fs.rmSync(runDir, { recursive: true, force: true });
+        } catch (err) {
+            console.warn('[sd-cli] Could not remove temporary video files:', err.message);
+        }
+    };
 
     return new Promise((resolve, reject) => {
         const startupStartedAt = Date.now();
@@ -561,8 +599,23 @@ async function generate(params, mainWindow) {
 
         console.log('[sd-cli] command:', BINARY_PATH, args.join(' '));
         // DYLD_LIBRARY_PATH lets macOS find libstable-diffusion.dylib next to sd-cli
-        const spawnEnv = { ...process.env, DYLD_LIBRARY_PATH: BIN_DIR, LD_LIBRARY_PATH: BIN_DIR };
-        activeProcess = spawn(BINARY_PATH, args, { env: spawnEnv });
+        const libraryPath = (current) => [path.dirname(BINARY_PATH), BIN_DIR, current].filter(Boolean).join(path.delimiter);
+        const spawnEnv = {
+            ...process.env,
+            DYLD_LIBRARY_PATH: libraryPath(process.env.DYLD_LIBRARY_PATH),
+            LD_LIBRARY_PATH: libraryPath(process.env.LD_LIBRARY_PATH),
+        };
+        let child;
+        try {
+            child = spawn(BINARY_PATH, args, { env: spawnEnv });
+        } catch (err) {
+            stopStartupHeartbeat();
+            cleanup();
+            reject(err);
+            return;
+        }
+        const run = { child, cancelled: false };
+        activeRun = run;
         const progressState = { tail: '', lastStep: 0, lastTotalSteps: 0 };
         const outputLines = [];
 
@@ -577,50 +630,61 @@ async function generate(params, mainWindow) {
             }
         };
 
-        activeProcess.stdout.on('data', handleOutput);
-        activeProcess.stderr.on('data', handleOutput);
+        child.stdout.on('data', handleOutput);
+        child.stderr.on('data', handleOutput);
 
-        activeProcess.on('close', (code) => {
+        child.once('close', (code) => {
             stopStartupHeartbeat();
-            activeProcess = null;
-            const allOutput = outputLines.filter(l => l.trim()).join('\n');
-            console.error('[sd-cli] full output:\n' + allOutput);
-            if (code !== 0) {
-                const tail = outputLines.filter(l => l.trim()).slice(-20).join('\n');
-                const killed = code === null;
-                const hint = killed
-                    ? 'sd-cli was terminated before finishing (often OOM on Z-Image/SDXL — try a smaller SD 1.5 model or close other apps). '
-                    : describeExitCode(code);
-                reject(new Error(`${hint}sd-cli exited (code ${code ?? 'signal'}):\n${tail}`));
-                return;
-            }
-            if (!fs.existsSync(outPath)) {
-                reject(new Error('sd.cpp finished but no output image found'));
-                return;
-            }
+            if (activeRun === run) activeRun = null;
             try {
-                const imgBuffer = fs.readFileSync(outPath);
-                const dataUrl = `data:image/png;base64,${imgBuffer.toString('base64')}`;
-                fs.unlinkSync(outPath);
+                const lines = outputLines.filter(l => l.trim());
+                console.log('[sd-cli] output:\n' + lines.join('\n'));
+                if (run.cancelled) throw new Error('Generation cancelled');
+                if (code !== 0) {
+                    const stopped = isVideo
+                        ? 'sd-cli was terminated before finishing. Check available RAM for the Wan model and decoder.'
+                        : 'sd-cli was terminated before finishing (often OOM on Z-Image/SDXL — try a smaller SD 1.5 model or close other apps).';
+                    const hint = code === null ? `${stopped} ` : describeExitCode(code);
+                    throw new Error(`${hint}sd-cli exited (code ${code ?? 'signal'}):\n${lines.slice(-20).join('\n')}`);
+                }
+                if (!fs.existsSync(outPath)) {
+                    throw new Error(isVideo
+                        ? 'sd.cpp produced no WebM video. Use a current sd-cli build with WebM support.'
+                        : 'sd.cpp finished but no output image found');
+                }
+                let result;
+                if (isVideo) {
+                    if (!fs.statSync(outPath).size) throw new Error('sd.cpp produced an empty WebM video.');
+                    fs.renameSync(outPath, resultPath);
+                    result = { url: pathToFileURL(resultPath).href, mediaType: 'video', path: resultPath, seed };
+                } else {
+                    const imgBuffer = fs.readFileSync(outPath);
+                    const url = `data:image/png;base64,${imgBuffer.toString('base64')}`;
+                    fs.unlinkSync(outPath);
+                    result = { url, seed };
+                }
                 send({ step: steps, totalSteps: steps, status: 'done', progress: 1 });
-                resolve({ url: dataUrl, seed });
+                resolve(result);
             } catch (err) {
                 reject(err);
+            } finally {
+                cleanup();
             }
         });
 
-        activeProcess.on('error', (err) => {
+        child.on('error', (err) => {
             stopStartupHeartbeat();
-            activeProcess = null;
+            if (activeRun === run) activeRun = null;
+            cleanup();
             reject(err);
         });
     });
 }
 
 function cancelGeneration() {
-    if (activeProcess) {
-        activeProcess.kill('SIGTERM');
-        activeProcess = null;
+    if (activeRun) {
+        activeRun.cancelled = true;
+        activeRun.child.kill('SIGTERM');
     }
     return { ok: true };
 }
@@ -640,6 +704,7 @@ function register() {
     ipcMain.handle('local-ai:delete-model', (_, modelId) => deleteModel(modelId));
     ipcMain.handle('local-ai:generate', (_, params) => generate(params, getMainWindow()));
     ipcMain.handle('local-ai:cancel-generation', () => cancelGeneration());
+    app.on('before-quit', () => cancelGeneration());
 }
 
 module.exports = {
