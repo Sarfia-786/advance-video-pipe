@@ -14,7 +14,7 @@ jobs:
   generate:
     runs-on: ubuntu-24.04
     container: ubuntu:26.04
-    timeout-minutes: 50
+    timeout-minutes: 53
     defaults:
       run:
         shell: bash
@@ -84,21 +84,17 @@ jobs:
             split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors
           verified_weight city96/umt5-xxl-encoder-gguf "$root/models/umt5.gguf" \
             umt5-xxl-encoder-Q4_K_M.gguf umt5-xxl-encoder-Q8_0.gguf
-          stage="download the tiny Wan decoder"
-          curl -fLsS --retry 3 --retry-delay 2 --connect-timeout 20 \
-            https://raw.githubusercontent.com/madebyollin/taehv/9055eee0391548d1787938d040a161cbe396bf98/safetensors/taew2_1.safetensors \
-            -o "$root/models/tae.safetensors"
-          stage="verify SHA-256 for the tiny Wan decoder"
-          printf '%s  %s\n' 04766eac0221b5390b985ae3fdcca652cbb4b1e8b82b28ea7ff89dfad1b1a93f "$root/models/tae.safetensors" | sha256sum --check
+          verified_weight Comfy-Org/Wan_2.1_ComfyUI_repackaged "$root/models/vae.safetensors" \
+            split_files/vae/wan_2.1_vae.safetensors
       - name: Generate a short motion clip with the repository's CPU adapter
-        timeout-minutes: 20
+        timeout-minutes: 38
         run: |
           set -euo pipefail
           export WAN_SAMPLE_ROOT="$RUNNER_TEMP/cpu-wan"
           export LD_LIBRARY_PATH="$WAN_SAMPLE_ROOT/engine"
           export OPEN_GENERATIVE_AI_SD_WAN_MODEL="$WAN_SAMPLE_ROOT/models/wan.safetensors"
           export OPEN_GENERATIVE_AI_SD_WAN_T5XXL="$WAN_SAMPLE_ROOT/models/umt5.gguf"
-          export OPEN_GENERATIVE_AI_SD_WAN_TAE="$WAN_SAMPLE_ROOT/models/tae.safetensors"
+          export OPEN_GENERATIVE_AI_SD_WAN_VAE="$WAN_SAMPLE_ROOT/models/vae.safetensors"
           node <<'NODE'
           const { spawnSync } = require('node:child_process');
           const path = require('node:path');
@@ -108,16 +104,16 @@ jobs:
           const config = getWanVideoConfig(engine);
           if (!config.ready) throw new Error(config.unavailableReason);
           const { args } = buildWanVideoArgs(config, {
-            prompt: 'Wildlife documentary close-up of a scarlet macaw flying left to right over the Amazon River. The scarlet macaw beats its feathered wings naturally and advances relative to the misty rainforest. Fixed camera, realistic anatomy, natural light at sunrise, seamless continuous motion.',
-            negative_prompt: 'static subject, frozen action, morphing, camera zoom, captions, logo, extra wings',
+            prompt: 'Close wildlife photograph of one scarlet macaw in flight over the Amazon rainforest. It flies left to right and beats its broad red and blue wings. The bird is large in frame. Clear sky, soft distant forest, natural warm morning light, realistic feathers, fixed camera.',
+            negative_prompt: 'color blocks, color bars, glitch, static bird, morphing, camera zoom, captions, logo, extra wings',
             aspect_ratio: '16:9',
-            steps: 10,
-            guidance_scale: 1,
+            steps: 18,
+            guidance_scale: 6,
             video_length: 17,
-          }, path.join(process.env.GITHUB_WORKSPACE, 'cpu-wan-output', 'amazon-wan-motion-sample.webm'), 42);
-          // The CI sample uses a smaller 16:9 latent grid to keep CPU inference bounded.
-          args[args.indexOf('-W') + 1] = '256';
-          args[args.indexOf('-H') + 1] = '144';
+          }, path.join(process.env.GITHUB_WORKSPACE, 'cpu-wan-output', 'amazon-wan-motion-quality-sample.avi'), 42);
+          // The CI sample uses a smaller latent grid to keep CPU inference bounded.
+          args[args.indexOf('-W') + 1] = '320';
+          args[args.indexOf('-H') + 1] = '192';
           const result = spawnSync(engine, args, { stdio: 'inherit' });
           if (result.error) throw result.error;
           if (result.status !== 0) throw new Error(`Wan engine exited with ${result.status ?? result.signal}`);
@@ -126,25 +122,25 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/cpu-wan-output"
-          original_frames=$(ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of csv=p=0 amazon-wan-motion-sample.webm)
+          original_frames=$(ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of csv=p=0 amazon-wan-motion-quality-sample.avi)
           test "$original_frames" -eq 17
-          ffmpeg -v error -xerror -i amazon-wan-motion-sample.webm -an \
-            -vf 'setpts=N/(16*TB)' -r 16 -fps_mode cfr -c:v libx264 -crf 19 -pix_fmt yuv420p -movflags +faststart amazon-wan-motion-sample.mp4
-          ffprobe -v error -count_frames -show_streams -show_format -of json amazon-wan-motion-sample.mp4 > ffprobe.json
-          ffmpeg -v error -xerror -i amazon-wan-motion-sample.mp4 -map 0:v:0 -f framemd5 frames.md5
+          ffmpeg -v error -xerror -i amazon-wan-motion-quality-sample.avi -an \
+            -vf 'crop=320:180,setpts=N/(16*TB)' -r 16 -fps_mode cfr -c:v libx264 -crf 19 -pix_fmt yuv420p -movflags +faststart amazon-wan-motion-quality-sample.mp4
+          ffprobe -v error -count_frames -show_streams -show_format -of json amazon-wan-motion-quality-sample.mp4 > ffprobe.json
+          ffmpeg -v error -xerror -i amazon-wan-motion-quality-sample.mp4 -map 0:v:0 -f framemd5 frames.md5
           unique_frames=$(awk '!/^#/ {print $NF}' frames.md5 | sort -u | wc -l)
           test "$unique_frames" -ge 10
           node -e '
             const { streams } = require("./ffprobe.json");
             const frame = streams[0];
-            if (frame?.codec_name !== "h264" || frame.nb_read_frames !== "17" || frame.r_frame_rate !== "16/1" || frame.width !== 256 || frame.height !== 144) {
+            if (frame?.codec_name !== "h264" || frame.nb_read_frames !== "17" || frame.r_frame_rate !== "16/1" || frame.width !== 320 || frame.height !== 180) {
               throw new Error("Unexpected motion sample format or frame count");
             }
           '
           {
             echo "## Amazon CPU motion sample"
             echo
-            echo "Wan 2.1 1.3B generated 17 frames from text at 256 × 144 and 16 fps. The decoded MP4 has $unique_frames distinct frames."
+            echo "Wan 2.1 1.3B generated 17 frames from text at 320 × 180 and 16 fps. The decoded MP4 has $unique_frames distinct frames."
             echo
             echo "Download **amazon-wan-motion-sample** from the artifacts below."
           } >> "$GITHUB_STEP_SUMMARY"
@@ -178,9 +174,9 @@ jobs:
           fi
           dest=docs/amazon-documentary/cpu-wan-sample
           mkdir -p "$dest"
-          cp "$RUNNER_TEMP/cpu-wan-output/amazon-wan-motion-sample.mp4" "$dest/"
-          cp "$RUNNER_TEMP/cpu-wan-output/ffprobe.json" "$dest/"
-          git add -- "$dest/amazon-wan-motion-sample.mp4" "$dest/ffprobe.json"
+          cp "$RUNNER_TEMP/cpu-wan-output/amazon-wan-motion-quality-sample.mp4" "$dest/"
+          cp "$RUNNER_TEMP/cpu-wan-output/ffprobe.json" "$dest/quality-ffprobe.json"
+          git add -- "$dest/amazon-wan-motion-quality-sample.mp4" "$dest/quality-ffprobe.json"
           if git diff --cached --quiet; then exit 0; fi
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -m 'Publish verified CPU Wan motion sample'
